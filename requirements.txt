@@ -10,9 +10,13 @@ mamba_ssm>=1.1.1
 opencv-python>=4.8.0
 Pillow>=9.5.0
 numpy>=1.24.0
+scipy>=1.10.0
 scikit-learn>=1.2.0
 
 # Utils
 einops>=0.7.0
 timm>=0.9.0
 tqdm>=4.65.0
+
+# Only needed by the TransUNet baseline adapter
+# ml_collections

@@ -1,146 +1,132 @@
+# BM-UNet — official code release
 
+Reference implementation for the paper:
 
-# BM-UNet: A Multi-scale and Edge-Enhanced Mamba Network for Breast Lesion Segmentation
+> **Reported pooled Dice: protocol choices match or exceed architecture choice in mammographic lesion segmentation**
+> (under review, 2026)
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0%2B-red.svg)](https://pytorch.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+This repository ships the segmentation models used in the paper, the unified
+training/evaluation pipeline, and a self-checking evaluation package that
+recomputes the reported metrics. The mammographic images and reference masks
+themselves are **not** distributed: the private cohort is under institutional
+ethics approval (2022K-K007) and is available from the corresponding author on
+reasonable request.
 
-## 📖 Introduction
+An anonymous copy of this repository is browsable at
+<https://anonymous.4open.science/r/BM-UNet-Official-771B/>.
 
-This repository is the **official PyTorch implementation** of the paper: 
-> **"BM-UNet: A Multi-scale and Edge-Enhanced Mamba Network for Breast Lesion Segmentation"**
-
-**BM-UNet** is a novel framework designed for accurate breast lesion segmentation in mammography. To address the challenges of extreme scale variations and blurred boundaries in dense breast tissue, we propose:
-*   **MCAM (Multi-scale Content-Aware Aggregation Module)**: Compensates for Mamba's over-smoothing of high-frequency details by fusing global linear attention with local multi-scale dilated convolutions.
-*   **EDAM (Edge Detection Augment Module)**: Enhances multi-directional edge responses and resolves low-contrast boundary ambiguity via parallel directional convolutions and an Edge-Aware Attention Module (EAAM).
-
-The model achieves state-of-the-art performance on both the public **INbreast dataset** (Dice: 92.5%, HD95: 5.68 mm) and a challenging **private clinical dataset** (Dice: 89.6%, HD95: 7.09 mm), while maintaining a highly favorable accuracy-efficiency trade-off (9.36 GFLOPs).
-
-
-## 📁 Project Structure
+## Project structure
 
 ```text
 BM-UNet-Official/
-├── models/                  # 核心网络结构代码
-│   ├── __init__.py
-│   ├── bmunet.py            # BM-UNet 整体架构
-│   ├── mcam.py              # 多尺度内容感知聚合模块
-│   ├── edam.py              # 边缘检测增强模块 (含 EAAM)
-│   ├── vmamba.py            # Mamba SS2D 主干网络
-│   ├── baseline_vmunet.py   # 对比基线：VM-UNet
-│   └── baseline_vmamba.py   # 对比基线的 Mamba 主干
-├── utils/                   # 数据处理与指标计算工具
-│   ├── __init__.py
-│   ├── dataset.py           # 数据加载器 (待补充)
-│   └── metrics.py           # Dice, IoU, HD95 计算 (待补充)
-├── train.py                 # 模型训练脚本
-├── test.py                  # 模型测试/推理脚本
-├── requirements.txt         # 环境依赖
-└── README.md                # 说明文档
+├── models/
+│   ├── bmunet.py            # BM-UNet (multi-scale + edge-enhanced Mamba network)
+│   ├── mcam.py              # multi-scale content-aware aggregation module
+│   ├── edam.py              # edge detection augment module (incl. EAAM)
+│   ├── vmamba.py            # Mamba SS2D backbone
+│   ├── vmunet.py            # VM-UNet baseline backbone
+│   ├── vmamba_vmunet.py
+│   └── selective_scan_torch.py  # pure-PyTorch scan fallback (no CUDA build needed)
+├── baselines.py             # U-Net and Attention U-Net baselines
+├── more_baselines.py        # Swin-UNet / TransUNet / VM-UNet adapters
+│                            # (require the corresponding third-party code)
+├── dataset.py               # MammoDataset: loading, cropping, augmentations
+├── metrics.py               # Dice / IoU / HD95 / BF1 + bootstrap CIs
+├── train.py                 # unified training+validation+test entry point
+├── test.py                  # load a checkpoint, evaluate the held-out test split
+├── evaluate.py              # independent metric recomputation with golden tests
+├── verify_crop_rule.py      # regenerates the 256x256 crops, 41/41 pixel-exact check
+├── splits/                  # patient-level splits (single split + five folds)
+├── requirements.txt
+└── LICENSE
 ```
 
+## Environment
 
+Python 3.10+, PyTorch 2.0+ with CUDA (a CPU-only box works for the metric
+recomputation steps).
 
-## ⚙️ Installation & Requirements
-
-We highly recommend using an Anaconda environment. 
-
-1. Clone this repository:
-```bash
-git clone https://github.com/your-username/BM-UNet-Official.git
-cd BM-UNet-Official
-```
-
-2. Create a new conda environment and install dependencies:
 ```bash
 conda create -n bmunet python=3.10 -y
 conda activate bmunet
-
-# Install PyTorch (Please adjust CUDA version according to your GPU)
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
-
-# Install other dependencies
 pip install -r requirements.txt
 ```
-*(Note: If you encounter issues installing `mamba_ssm`, please refer to the official [Mamba repository](https://github.com/state-spaces/mamba) for detailed installation instructions, which usually require `causal-conv1d` and a compatible CUDA toolkit.)*
 
+`mamba_ssm` is optional: if the CUDA extension cannot be installed, the code
+falls back to the pure-PyTorch scan in `models/selective_scan_torch.py`
+(slower, numerically equivalent interface). The `ml_collections` package is
+only needed by the TransUNet baseline adapter.
 
+## Data
 
-## 📊 Datasets
+The pipeline expects three things under the path given by `--data`
+(default `data/`; change it to your location):
 
-The code is evaluated on the following datasets:
-1.  **INbreast**: A public full-field digital mammography dataset. ([Link](https://www.kaggle.com/datasets/ramanathansp20/inbreast-dataset))
-2.  **Private Dataset**: A challenging in-house dataset containing 217 histopathologically confirmed lesions (masses, calcifications, architectural distortions, asymmetries).
+- `images/` and `masks/` — the mammogram crops and binary reference masks
+- `manifest.csv` — one row per image: `gt` filename, `patient`, `category`,
+  spacing columns and original dimensions
+- `splits.json` — patient-level split with keys `train` / `val` / `test`
+  (the six files in `splits/` are the exact splits used in the paper)
 
-*For data privacy and ethical restrictions, the private dataset cannot be made publicly available. Researchers can organize their own data following the format in `utils/dataset.py`.*
+The data themselves are not included (see above). Everything else runs
+unchanged once the archive is placed at the configured path.
 
+## Usage
 
-
-## 🚀 Usage
-
-### 1. Training
-To train the BM-UNet model from scratch on the INbreast dataset:
-
-```bash
-python train.py --dataset INbreast --data_path /path/to/your/data --epochs 100 --batch_size 16 --lr 4e-3
-```
-
-### 2. Testing / Inference
-To evaluate the pre-trained model and generate segmentation masks:
+Training (one architecture, one protocol; the run writes `runs/<model>_<dataset>/`):
 
 ```bash
-python test.py --dataset INbreast --checkpoint /path/to/best_model.pth --save_results
+python train.py --model bmunet --epochs 100 --batch 4
+python train.py --model unet   --epochs 100
 ```
 
-### 3. Training Baselines
-To train the baseline (e.g., VM-UNet) for comparison:
+Testing (loads a trained checkpoint, evaluates the held-out test split):
 
 ```bash
-python train.py --model vmunet --dataset INbreast ...
+python test.py --model bmunet --checkpoint runs/bmunet_private/best.pth
 ```
 
+Independent metric recomputation (no model code, no stored intermediates —
+Dice/IoU/HD95 rebuilt from the masks alone; four golden tests run first and
+the script stops if any fails):
 
-
-## 📈 Main Results
-
-| Method | INbreast Dice (%) | INbreast IoU (%) | INbreast HD95 (mm) | Private Dice (%) | Private HD95 (mm) | Params (M) | FLOPs (G) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| U-Net | 84.2 | 79.2 | 9.25 | 81.2 | 10.88 | 32.21 | 14.52 |
-| Attention U-Net | 86.0 | 80.1 | 7.89 | 83.3 | 9.56 | 36.42 | 17.81 |
-| TransUNet | 88.1 | 81.3 | 7.73 | 84.8 | 9.23 | 102.4 | 30.26 |
-| Swin-UNet | 88.9 | 84.5 | 7.31 | 85.6 | 8.95 | 41.27 | 12.48 |
-| VM-UNet | 89.4 | 85.4 | 8.12 | 88.9 | 8.22 | 24.64 | 9.27 |
-| HTU-Net | 91.3 | 87.2 | 6.28 | 88.6 | 8.35 | 42.38 | 48.65 |
-| **BM-UNet (Ours)** | **92.5** | **89.8** | **5.68** | **89.6** | **7.09** | **31.02** | **9.36** |
-
-*For more details (e.g., ablation studies, cross-dataset generalization, and failure case analysis), please refer to our paper.*
-
-
-
-## 🖼️ Visualization & Failure Cases
-![Failure Case Analysis](assets/failure_case.png)
-*Figure: Failure case analysis on dense breast tissue. The error map indicates over-segmentation (red) and missed detection (green) caused by low contrast.*
-
-
-
-## 📝 Citation
-
-If you find this code or our paper useful in your research, please consider citing:
-
-```bibtex
-@article{yourname2024bmunet,
-  title={BM-UNet: A Multi-scale and Edge-Enhanced Mamba Network for Breast Lesion Segmentation},
-  author={Your Name, Co-author 1, Co-author 2},
-  journal={Biomedical Signal Processing and Control},
-  year={2024},
-  publisher={Elsevier}
-}
+```bash
+python evaluate.py --gt <dir with reference masks> --pred <dir with per-model preds> --out recomputed.csv
 ```
 
-## 📧 Contact & Acknowledgements
-*   If you have any questions, feel free to open an issue or contact the corresponding author at `your-email@institution.edu.cn`.
-*   We sincerely thank the authors of [VM-UNet](https://github.com/JCruan519/VM-UNet) and [Mamba](https://github.com/state-spaces/mamba) for their excellent open-source code.
+Crop-rule verification (regenerates every 256x256 evaluation crop and asserts
+41 of 41 pixel-exact against the archived references):
 
-## 📜 License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+```bash
+python verify_crop_rule.py
+```
+
+## Expected runtimes (measured)
+
+| Step | Hardware | Time |
+|---|---|---|
+| Golden tests + metric recomputation (6 models, 41 test images) | any CPU | < 1 min |
+| Crop regeneration + 41/41 verification | any CPU | ~5 min |
+| One training run of one architecture (60-epoch cap) | one RTX 5080 Laptop GPU (16 GB) | 0.2-3.2 GPU-hours |
+| All six architectures x five folds (full regeneration) | one GPU | ~36 GPU-hours |
+
+## Results and protocols
+
+All numbers, protocol definitions and statistical analyses are reported in the
+paper. The evaluation package above recomputes them from the archived masks:
+mean/median/IQR and complete-failure counts for the six architectures, and the
+five-fold pooled quantities (Tables 8-10 of the paper) by applying the same
+step to each `{model}_fold{1..5}` prediction set.
+
+## Third-party baselines
+
+The Swin-UNet and TransUNet adapters wrap the official implementations
+([Swin-Unet](https://github.com/HuCaoFighting/Swin-Unet),
+[TransUNet](https://github.com/Beckschen/TransUNet)); VM-UNet wraps
+[VM-UNet](https://github.com/JCruan519/VM-UNet). Their weights are the
+publicly released ones. Please cite those works as well if you use them.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
