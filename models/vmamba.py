@@ -13,8 +13,9 @@ from einops import rearrange, repeat
 from timm.models.layers import DropPath, to_2tuple, trunc_normal_
 try:
     from mamba_ssm.ops.selective_scan_interface import selective_scan_fn, selective_scan_ref
-except:
-    pass
+except Exception:
+    # no CUDA extension on this machine; use the pure-PyTorch scan instead
+    from .selective_scan_torch import selective_scan_fn, selective_scan_ref
 
 # an alternative for mamba_ssm (in which causal_conv1d is needed)
 try:
@@ -23,7 +24,10 @@ try:
 except:
     pass
 
-from mamba_ssm import Mamba2
+try:
+    from mamba_ssm import Mamba2
+except Exception:
+    Mamba2 = None
 DropPath.__repr__ = lambda self: f"timm.DropPath({self.drop_prob})"
 
 
@@ -523,11 +527,13 @@ class VSSLayer(nn.Module):
         downsample=None, 
         use_checkpoint=False, 
         d_state=64,
+        use_mcam=True,
         **kwargs,
     ):
         super().__init__()
         self.dim = dim
         self.use_checkpoint = use_checkpoint
+        self.use_mcam = use_mcam
 
         self.blocks = nn.ModuleList([
             VSSBlock(
@@ -556,7 +562,8 @@ class VSSLayer(nn.Module):
 
 
     def forward(self, x, return_skip=False):
-        x = self.mcam(x)
+        if self.use_mcam:
+            x = self.mcam(x)
         for blk in self.blocks:
             if self.use_checkpoint:
                 x = checkpoint.checkpoint(blk, x)
@@ -645,8 +652,10 @@ class VSSM(nn.Module):
     def __init__(self, patch_size=4, in_chans=3, num_classes=1000, depths=[2, 2, 9, 2], depths_decoder=[2, 9, 2, 2],
                  dims=[96, 192, 384, 768], dims_decoder=[768, 384, 192, 96], d_state=16, drop_rate=0., attn_drop_rate=0., drop_path_rate=0.1,
                  norm_layer=nn.LayerNorm, patch_norm=True,
-                 use_checkpoint=False, **kwargs):
+                 use_checkpoint=False, use_mcam=True, use_edam=True, **kwargs):
         super().__init__()
+        self.use_mcam = use_mcam
+        self.use_edam = use_edam
         self.num_classes = num_classes
         self.num_layers = len(depths)
         if isinstance(dims, int):
@@ -683,6 +692,7 @@ class VSSM(nn.Module):
                 norm_layer=norm_layer,
                 downsample=PatchMerging2D if (i_layer < self.num_layers - 1) else None,
                 use_checkpoint=use_checkpoint,
+                use_mcam=use_mcam,
             )
             self.layers.append(layer)
 
@@ -747,7 +757,8 @@ class VSSM(nn.Module):
 
         for layer, edam_layer in zip(self.layers, self.edam):
             x, encoder_feature = layer(x, return_skip=True)
-            skip_list.append(edam_layer(encoder_feature))
+            skip_list.append(edam_layer(encoder_feature) if self.use_edam
+                             else encoder_feature)
         return x, skip_list
 
     def forward_features_up(self, x, skip_list):

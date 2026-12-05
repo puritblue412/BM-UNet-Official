@@ -11,6 +11,9 @@ class BMUNet(nn.Module):
                  depths_decoder=[2, 9, 2, 2],
                  drop_path_rate=0.2,
                  load_ckpt_path=None,
+                 use_checkpoint=False,
+                 use_mcam=True,
+                 use_edam=True,
                 ):
         super().__init__()
 
@@ -22,6 +25,9 @@ class BMUNet(nn.Module):
                            depths=depths,
                            depths_decoder=depths_decoder,
                            drop_path_rate=drop_path_rate,
+                           use_checkpoint=use_checkpoint,
+                           use_mcam=use_mcam,
+                           use_edam=use_edam,
                         )
     
     def forward(self, x):
